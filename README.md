@@ -108,6 +108,7 @@ pnpm admin:create office "a-new-long-password"
 4. Watch **Not booked yet**; each parent has a WhatsApp reminder button. Book for parents who phone the office.
 5. Send each teacher their private schedule link (meeting page → Teacher tools), or print the sheets.
 6. If plans change: block a slot, change a teacher's timings, hand a session to a substitute, postpone, or cancel. Anything that would cancel a parent's booking shows exactly who is affected and asks first.
+7. To move or cancel one booking, use **Move** or **Cancel** beside it. Cancelling asks whether the parent or the school wanted it, offers a WhatsApp message to send, and can be undone while the time is still free. **Recent changes** on the meeting page lists what parents and the office changed, with anything after booking closed marked.
 
 ## Phones, tablets and computers
 
@@ -119,7 +120,8 @@ pnpm admin:create office "a-new-long-password"
 
 ## Good to know
 
-- **Sign-in is by phone number only.** Everyone in a class WhatsApp group can see everyone's number, so a parent could open another family's booking. Parents only ever see a first name, class, teacher and time; each child's booking can be changed three times; the card shows which number last changed it; the office can lock a booking; everything is in the activity log. For a second check, turn on *Settings → ask for the admission number*.
+- **Changing and cancelling.** While booking is open, parents can change a time as often as *Settings* allows (three by default). They can cancel until their time starts, even after booking has closed or once their changes are used up; after that only the office can book them again. Locked bookings, and any booking while the meeting is paused, are left to the office.
+- **Sign-in is by phone number only.** Everyone in a class WhatsApp group can see everyone's number, so a parent could open another family's booking. Parents only ever see a first name, class, teacher and time; each child's booking can be changed only a few times; the card shows which number last changed it; the office can lock a booking; everything is in the activity log. For a second check, turn on *Settings → ask for the admission number*.
 - **Nothing is sent automatically.** Parents share their confirmation to WhatsApp themselves; the office sends reminders with the buttons provided.
 - **All times are India time**, whatever the phone's clock says.
 - **Children's data:** the app stores a name, class, admission number and parent phone numbers, and nothing else. *Settings → Year-end tools* downloads everything and clears old data.

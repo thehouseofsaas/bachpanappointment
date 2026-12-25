@@ -1,4 +1,24 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
+import { Client } from "pg";
+import { E2E_DB_PORT } from "../../playwright.config";
+
+/** For states a test cannot wait for, such as booking having closed. */
+export async function runSql(query: string, params: unknown[] = []) {
+  const client = new Client({ connectionString: `postgres://postgres:postgres@127.0.0.1:${E2E_DB_PORT}/ptm` });
+  await client.connect();
+  try {
+    return (await client.query(query, params)).rows;
+  } finally {
+    await client.end();
+  }
+}
+
+/** Automated accessibility scan (WCAG 2.1 A and AA). */
+export async function expectAccessible(page: Page) {
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).slice(0, 3).join(" | ")}`)).toEqual([]);
+}
 
 export async function signInParent(page: Page, phone: string) {
   await page.goto("/");

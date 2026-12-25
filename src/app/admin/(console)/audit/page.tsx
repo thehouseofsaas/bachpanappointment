@@ -82,11 +82,11 @@ function sentence(r: Row, n: Names): string | null {
     case "booking.change":
       return `Changed the booked time for ${child}`;
     case "booking.cancel":
-      return `Cancelled the booking for ${child}`;
+      return `Cancelled the booking for ${child}${d.askedByParent === true ? ", as the parent asked" : ""}`;
     case "booking.cancel_by_school":
       return `Cancelled ${count(Array.isArray(d.ids) ? d.ids.length : 0, "booking", "bookings")} for the school`;
     case "booking.restore":
-      return "Brought back a cancelled booking";
+      return `Brought back a cancelled booking${student ? ` for ${student}` : ""}`;
     case "booking.lock":
       return "Locked a booking so the parent cannot change it";
     case "booking.unlock":

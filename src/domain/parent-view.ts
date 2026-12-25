@@ -15,6 +15,8 @@ export type MeetingView = {
   opensAt: Date;
   closesAt: Date;
   phase: MeetingPhase;
+  /** Also true when the meeting is paused but its phase is something else, e.g. closed. */
+  paused: boolean;
   pausedMessage: string | null;
   cancelMessage: string | null;
   dateChanged: boolean;
@@ -65,6 +67,7 @@ export async function currentMeetings(db: DbOrTx): Promise<MeetingView[]> {
             : m.paused
               ? "paused"
               : "open",
+    paused: m.paused,
     pausedMessage: m.paused_message,
     cancelMessage: m.cancel_message,
     dateChanged: m.date_changed,
@@ -89,11 +92,20 @@ export type ChildMeetingView = {
     endsAt: Date;
     locked: boolean;
     lastChangedBy: string | null;
+    /** The office made this booking, not a parent. */
+    bookedBySchool: boolean;
     dateChanged: boolean;
+    /** The time has begun, so only the office can touch it. */
+    started: boolean;
+    /** What the server will accept from this parent right now (rules in booking.ts). */
+    canChange: boolean;
+    canCancel: boolean;
   } | null;
-  /** Set when the school cancelled the child's last booking and none replaced it. */
+  /** Set when the school cancelled the child's last booking and none replaced it; "" if no reason was given. */
   schoolCancelReason: string | null;
   movesLeft: number;
+  /** The parent cancelled after using every change: only the office can book again. */
+  rebookBlocked: boolean;
   slots: SlotView[];
 };
 
@@ -171,17 +183,18 @@ export async function parentHome(db: DbOrTx, phone: string, changeLimit: number)
     locked: boolean;
     last_changed_by: string | null;
     change_count: number;
+    source: string;
+    started: boolean;
     time_changed: boolean;
     starts_at: Date;
     ends_at: Date;
-    updated_at: Date;
   }>(sql`
     select b.id, b.ref_code, b.slot_id, b.meeting_id, b.student_id, b.status, b.cancelled_by, b.cancel_reason,
-           b.locked, b.last_changed_by, b.change_count, b.time_changed_at is not null as time_changed,
-           s.starts_at, s.ends_at, b.updated_at
+           b.locked, b.last_changed_by, b.change_count, b.source, b.time_changed_at is not null as time_changed,
+           s.starts_at, s.ends_at, s.starts_at <= now() as started
     from bookings b join slots s on s.id = b.slot_id
     where b.student_id in ${studentIds} and b.meeting_id in ${meetingIds}
-    order by b.updated_at`);
+    order by b.cancelled_at nulls last`);
 
   const sessionIds = [...new Set(sessions.rows.map((s) => s.id))];
   const free = sessionIds.length
@@ -203,7 +216,9 @@ export async function parentHome(db: DbOrTx, phone: string, changeLimit: number)
       const lastCancelled = [...mine].reverse().find((b) => b.status === "cancelled");
       const moves =
         mine.reduce((n, b) => n + Number(b.change_count), 0) +
-        mine.filter((b) => b.status === "cancelled" && b.cancelled_by === "parent").length;
+        mine.filter((b) => b.status === "cancelled" && b.cancelled_by === "parent" && b.last_changed_by !== "school").length;
+      const sessionActive = ses.status === "active";
+      const touchable = !!active && sessionActive && !active.locked && !active.started;
 
       // Other children of this parent in the same meeting, for clash / back-to-back hints.
       const siblings = bookings.rows
@@ -230,7 +245,7 @@ export async function parentHome(db: DbOrTx, phone: string, changeLimit: number)
 
       views.push({
         meeting: m,
-        session: { id: ses.id, room: ses.room, teacherName: ses.teacher, active: ses.status === "active" },
+        session: { id: ses.id, room: ses.room, teacherName: ses.teacher, active: sessionActive },
         booking: active
           ? {
               id: active.id,
@@ -240,12 +255,17 @@ export async function parentHome(db: DbOrTx, phone: string, changeLimit: number)
               endsAt: new Date(active.ends_at),
               locked: active.locked,
               lastChangedBy: active.last_changed_by,
+              bookedBySchool: active.source === "admin",
               dateChanged: active.time_changed,
+              started: active.started,
+              canChange: touchable && m.phase === "open" && moves < changeLimit,
+              canCancel: touchable && !m.paused && (m.phase === "open" || m.phase === "closed"),
             }
           : null,
         schoolCancelReason:
-          !active && lastCancelled?.cancelled_by === "school" ? (lastCancelled.cancel_reason ?? "by the school") : null,
+          !active && lastCancelled?.cancelled_by === "school" ? (lastCancelled.cancel_reason ?? "") : null,
         movesLeft: Math.max(0, changeLimit - moves),
+        rebookBlocked: !active && lastCancelled?.cancelled_by === "parent" && moves > changeLimit,
         slots,
       });
     }

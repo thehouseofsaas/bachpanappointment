@@ -42,9 +42,7 @@ function cardProps(child: ChildView, v: ChildMeetingView, settings: AppSettings,
           : phase === "paused"
             ? m.pausedMessage || t.landing.paused
             : phase === "closed"
-              ? v.booking
-                ? t.my.closedBooked
-                : t.my.closedUnbooked
+              ? t.my.closedUnbooked
               : null;
 
   let booking: ChildCardProps["booking"] = null;
@@ -62,13 +60,34 @@ function cardProps(child: ChildView, v: ChildMeetingView, settings: AppSettings,
       meetingTitle: m.title,
     };
     const by = v.booking.lastChangedBy;
+    // One line saying what can still be done with this booking, most important first.
+    const note =
+      phase === "cancelled" || phase === "session_cancelled"
+        ? phaseMessage
+        : v.booking.locked
+          ? t.my.locked
+          : v.booking.started
+            ? t.my.started
+            : phase === "closed"
+              ? v.booking.canCancel
+                ? t.my.closedCanCancel
+                : t.my.closedBooked
+              : phase !== "open"
+                ? phaseMessage
+                : v.booking.canChange
+                  ? t.my.changesLeft(v.movesLeft)
+                  : t.my.noChangesLeft;
     booking = {
       id: v.booking.id,
+      slotId: v.booking.slotId,
       time: formatTime(v.booking.startsAt),
       refCode: v.booking.refCode,
-      locked: v.booking.locked,
+      note,
+      canChange: v.booking.canChange,
+      canCancel: v.booking.canCancel,
+      cancelBody: phase === "closed" ? t.my.cancelBodyClosed : v.movesLeft > 0 ? t.my.cancelBody : t.my.cancelBodyLimit,
       // Tell the parent if someone else (the other parent, or the office) last touched it.
-      lastChanged: by === "school" ? t.my.lastChangedSchool : by && by !== phone ? t.my.lastChanged(phoneTail(by)) : null,
+      lastChanged: by === "school" ? (v.booking.bookedBySchool ? t.my.bookedBySchool : t.my.lastChangedSchool) : by && by !== phone ? t.my.lastChanged(phoneTail(by)) : null,
       dateChanged: v.booking.dateChanged,
       waUrl: whatsappShareUrl(bookingText(share, siteUrl)),
       gcalUrl: googleCalendarUrl(share),
@@ -94,14 +113,17 @@ function cardProps(child: ChildView, v: ChildMeetingView, settings: AppSettings,
     phase,
     phaseMessage,
     booking,
-    schoolCancelNotice: v.schoolCancelReason ? t.my.schoolCancelled(v.schoolCancelReason) : null,
+    schoolCancelNotice:
+      v.schoolCancelReason !== null
+        ? `${t.my.schoolCancelled(v.schoolCancelReason)}${phase === "open" ? ` ${t.my.pickAnother}` : ""}`
+        : null,
+    rebookBlocked: v.rebookBlocked,
     slots: v.slots.map((s) => ({
       id: s.id,
       time: formatTime(s.startsAt),
       period: period(s.startsAt),
       hint: s.hint ? { kind: s.hint.kind, text: hintText(s.hint) } : undefined,
     })),
-    movesLeft: v.movesLeft,
   };
 }
 

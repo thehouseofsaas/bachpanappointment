@@ -27,6 +27,9 @@ export type BookingErrorCode =
   | "SLOT_UNAVAILABLE"
   | "LOCKED"
   | "CHANGE_LIMIT"
+  | "REBOOK_LIMIT"
+  | "STARTED"
+  | "STALE"
   | "BUSY";
 
 export type BookingOutcome =
@@ -62,8 +65,10 @@ async function run<T extends { ok: boolean }>(
   }
 }
 
-/** Locks the meeting against structural edits and applies the booking-window rules. */
-async function checkMeeting(tx: Tx, meetingId: string, actor: Actor): Promise<void> {
+/** Locks the meeting against structural edits and applies the booking-window
+ *  rules. A parent may still cancel after booking has closed: knowing late is
+ *  better than a teacher waiting for someone who is not coming. */
+async function checkMeeting(tx: Tx, meetingId: string, actor: Actor, intent: "book" | "cancel" = "book"): Promise<void> {
   const res = await tx.execute<{
     status: string;
     paused: boolean;
@@ -79,7 +84,7 @@ async function checkMeeting(tx: Tx, meetingId: string, actor: Actor): Promise<vo
   if (actor.kind === "admin") return; // the office may book outside the window
   if (m.paused) throw new Refuse("PAUSED");
   if (!m.opened) throw new Refuse("NOT_OPEN_YET");
-  if (!m.still_open) throw new Refuse("CLOSED");
+  if (!m.still_open && intent !== "cancel") throw new Refuse("CLOSED");
 }
 
 /** Locks the student row and checks the actor may act for this child. */
@@ -128,13 +133,35 @@ async function findSlot(tx: Tx, slotId: string): Promise<LockedSlot> {
   return res.rows[0];
 }
 
-/** Parent-initiated changes and cancellations for this child in this meeting. */
+/** Changes and cancellations the parent made themselves for this child in this
+ *  meeting. One the office recorded because the parent asked does not count. */
 async function parentMoves(tx: Tx, meetingId: string, studentId: string): Promise<number> {
   const res = await tx.execute<{ n: number }>(sql`
     select coalesce(sum(change_count), 0)::int
-         + (count(*) filter (where status = 'cancelled' and cancelled_by = 'parent'))::int as n
+         + (count(*) filter (where status = 'cancelled' and cancelled_by = 'parent'
+                               and last_changed_by is distinct from 'school'))::int as n
     from bookings where meeting_id = ${meetingId} and student_id = ${studentId}`);
   return Number(res.rows[0]?.n ?? 0);
+}
+
+/** Cancelling is never refused for having used every change, so booking again
+ *  is: otherwise cancel-and-rebook would be a way round the limit. A child
+ *  whose last booking the school cancelled can always book again. */
+async function checkRebooking(tx: Tx, meetingId: string, studentId: string, limit: number): Promise<void> {
+  const last = await tx.execute<{ cancelled_by: string | null }>(sql`
+    select cancelled_by from bookings
+    where meeting_id = ${meetingId} and student_id = ${studentId} and status = 'cancelled'
+    order by cancelled_at desc limit 1`);
+  if (last.rows[0]?.cancelled_by !== "parent") return;
+  if ((await parentMoves(tx, meetingId, studentId)) > limit) throw new Refuse("REBOOK_LIMIT");
+}
+
+/** What a parent may not touch: a booking the office fixed, or a time that has begun. */
+async function checkParentMayTouch(tx: Tx, booking: BookingRow): Promise<void> {
+  if (booking.locked) throw new Refuse("LOCKED");
+  const slot = await tx.execute<{ started: boolean }>(sql`
+    select starts_at <= now() as started from slots where id = ${booking.slot_id}`);
+  if (slot.rows[0]?.started) throw new Refuse("STARTED");
 }
 
 const actorLabel = (a: Actor) => (a.kind === "parent" ? a.phone : "school");
@@ -145,9 +172,10 @@ const auditActor = (a: Actor) =>
 
 export async function bookSlot(
   db: Db,
-  input: { slotId: string; studentId: string; actor: Actor },
+  input: { slotId: string; studentId: string; actor: Actor; changeLimit?: number },
 ): Promise<BookingOutcome> {
   const { slotId, studentId, actor } = input;
+  const limit = input.changeLimit ?? DEFAULT_CHANGE_LIMIT;
   return run<BookingOutcome>(db, async (tx) => {
     const slot = await findSlot(tx, slotId);
     await checkMeeting(tx, slot.meeting_id, actor);
@@ -163,6 +191,7 @@ export async function bookSlot(
       if (b.slot_id === slotId) return { ok: true, bookingId: b.id, refCode: b.ref_code, slotId, unchanged: true };
       throw new Refuse("ALREADY_BOOKED");
     }
+    if (actor.kind === "parent") await checkRebooking(tx, slot.meeting_id, studentId, limit);
 
     await checkSlot(tx, slotId, student.classSectionId, actor);
 
@@ -212,10 +241,12 @@ async function peekBooking(tx: Tx, bookingId: string): Promise<{ meeting_id: str
 }
 
 /** Moves a booking to another slot. The old slot is released and the new one
- *  claimed in a single UPDATE; if that fails, nothing changes. */
+ *  claimed in a single UPDATE; if that fails, nothing changes.
+ *  `expectedSlotId` is the time the person was looking at: if someone else
+ *  has moved the booking since, the request is refused instead of applied. */
 export async function changeSlot(
   db: Db,
-  input: { bookingId: string; newSlotId: string; actor: Actor; changeLimit?: number },
+  input: { bookingId: string; newSlotId: string; actor: Actor; expectedSlotId?: string; changeLimit?: number },
 ): Promise<BookingOutcome> {
   const { bookingId, newSlotId, actor } = input;
   const limit = input.changeLimit ?? DEFAULT_CHANGE_LIMIT;
@@ -224,12 +255,13 @@ export async function changeSlot(
     await checkMeeting(tx, peek.meeting_id, actor);
     const student = await checkStudent(tx, peek.student_id, actor);
     const booking = await lockBooking(tx, bookingId);
-    if (booking.status !== "booked") throw new Refuse("NOT_FOUND");
+    if (booking.status !== "booked") throw new Refuse("STALE");
     if (booking.slot_id === newSlotId) {
       return { ok: true, bookingId, refCode: booking.ref_code, slotId: newSlotId, unchanged: true };
     }
+    if (input.expectedSlotId && booking.slot_id !== input.expectedSlotId) throw new Refuse("STALE");
     if (actor.kind === "parent") {
-      if (booking.locked) throw new Refuse("LOCKED");
+      await checkParentMayTouch(tx, booking);
       if ((await parentMoves(tx, booking.meeting_id, booking.student_id)) >= limit) throw new Refuse("CHANGE_LIMIT");
     }
     const target = await findSlot(tx, newSlotId);
@@ -258,26 +290,34 @@ export async function changeSlot(
   });
 }
 
+/** Frees the time. Parents may do this until their time starts, even after
+ *  booking has closed or once they have used every change. */
 export async function cancelBooking(
   db: Db,
-  input: { bookingId: string; actor: Actor; reason?: string; changeLimit?: number },
+  input: {
+    bookingId: string;
+    actor: Actor;
+    reason?: string;
+    /** See changeSlot. */
+    expectedSlotId?: string;
+    /** For the office: the parent asked for this, so it is not the school's cancellation. */
+    askedByParent?: boolean;
+  },
 ): Promise<CancelOutcome> {
   const { bookingId, actor } = input;
-  const limit = input.changeLimit ?? DEFAULT_CHANGE_LIMIT;
+  const byParent = actor.kind === "parent" || input.askedByParent === true;
   return run<CancelOutcome>(db, async (tx) => {
     const peek = await peekBooking(tx, bookingId);
-    await checkMeeting(tx, peek.meeting_id, actor);
+    await checkMeeting(tx, peek.meeting_id, actor, "cancel");
     await checkStudent(tx, peek.student_id, actor);
     const booking = await lockBooking(tx, bookingId);
     if (booking.status !== "booked") return { ok: true }; // already cancelled: nothing to do
-    if (actor.kind === "parent") {
-      if (booking.locked) throw new Refuse("LOCKED");
-      if ((await parentMoves(tx, booking.meeting_id, booking.student_id)) >= limit) throw new Refuse("CHANGE_LIMIT");
-    }
+    if (input.expectedSlotId && booking.slot_id !== input.expectedSlotId) throw new Refuse("STALE");
+    if (actor.kind === "parent") await checkParentMayTouch(tx, booking);
     await tx.execute(sql`
       update bookings
       set status = 'cancelled', cancelled_at = now(),
-          cancelled_by = ${actor.kind === "parent" ? "parent" : "school"},
+          cancelled_by = ${byParent ? "parent" : "school"},
           cancel_reason = ${input.reason ?? null},
           last_changed_by = ${actorLabel(actor)}, updated_at = now()
       where id = ${bookingId}`);
@@ -286,7 +326,12 @@ export async function cancelBooking(
       action: "booking.cancel",
       entity: "booking",
       entityId: bookingId,
-      detail: { slotId: booking.slot_id, studentId: booking.student_id, reason: input.reason ?? null },
+      detail: {
+        slotId: booking.slot_id,
+        studentId: booking.student_id,
+        reason: input.reason ?? null,
+        ...(actor.kind === "admin" && byParent ? { askedByParent: true } : {}),
+      },
     });
     return { ok: true };
   });
@@ -332,7 +377,7 @@ export async function cancelBySchool(
   return ids;
 }
 
-/** Undo for an accidental school-side cancellation. Fails if the slot or the
+/** Undo for an accidental cancellation, by the office. Fails if the slot or the
  *  child's allowance has been used since. */
 export async function restoreBooking(
   db: Db,
@@ -355,6 +400,7 @@ export async function restoreBooking(
       action: "booking.restore",
       entity: "booking",
       entityId: input.bookingId,
+      detail: { slotId: booking.slot_id, studentId: booking.student_id },
     });
     return { ok: true };
   });

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { alertBox, childCard, expectNoSidewaysScroll, pickSlot, signInParent } from "./helpers";
+import { alertBox, childCard, expectNoSidewaysScroll, pickSlot, signInParent, expectAccessible, runSql } from "./helpers";
 
 test("an unknown number gets a neutral message and reveals nothing", async ({ page }) => {
   await page.goto("/");
@@ -39,8 +39,11 @@ test("a parent books, changes and cancels a time", async ({ page }) => {
 
   await card.getByRole("button", { name: "Change time" }).click();
   await card.getByRole("button", { name: /^9:50 am/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("Now: 9:00 am");
   await page.getByRole("button", { name: /Yes, change it/ }).click();
   await expect(card).toContainText("9:50 am");
+  await expect(card).toContainText("delete it and add the new one");
+  await expect(card).toContainText("You can change this time 2 more times.");
   await expect(card.getByRole("button", { name: /^9:50 am/ })).toHaveCount(0);
 
   // The booking survives a reload and a fresh visit from the front page.
@@ -49,7 +52,9 @@ test("a parent books, changes and cancels a time", async ({ page }) => {
   await expect(childCard(page, "Kabir")).toContainText("9:50 am");
 
   await childCard(page, "Kabir").getByRole("button", { name: "Cancel booking" }).click();
+  await expect(page.getByRole("dialog")).toContainText("9:50 am");
   await page.getByRole("button", { name: "Yes, cancel it" }).click();
+  await expect(childCard(page, "Kabir")).toContainText("Your booking is cancelled.");
   await expect(childCard(page, "Kabir").getByRole("button", { name: /Choose a time/ })).toBeVisible();
 });
 
@@ -111,4 +116,55 @@ test("the sign-in form works even if the page's scripts have not loaded", async 
   await page.getByRole("button", { name: /Find my child/ }).click();
   await expect(page.getByRole("heading", { name: "Your children" })).toBeVisible();
   await expect(childCard(page, "Noor")).toBeVisible();
+});
+
+// Kabir has used two of three changes above and is booked at 9:10.
+test("two parents, one child: an old screen cannot cancel a newer time, and the limit still allows cancelling", async ({ browser }) => {
+  const a = await browser.newContext();
+  const b = await browser.newContext();
+  const one = await a.newPage();
+  const two = await b.newPage();
+  await signInParent(one, "9000000002");
+  await signInParent(two, "9000000002");
+  await childCard(two, "Kabir").getByRole("button", { name: "Cancel booking" }).click();
+  await expect(two.getByRole("dialog")).toContainText("9:10 am");
+
+  await childCard(one, "Kabir").getByRole("button", { name: "Change time" }).click();
+  await childCard(one, "Kabir").getByRole("button", { name: /^9:50 am/ }).click();
+  await one.getByRole("button", { name: /Yes, change it/ }).click();
+  await expect(childCard(one, "Kabir")).toContainText("You've used all your changes.");
+  await expect(childCard(one, "Kabir").getByRole("button", { name: "Change time" })).toHaveCount(0);
+
+  await two.getByRole("button", { name: "Yes, cancel it" }).click();
+  await expect(alertBox(childCard(two, "Kabir"))).toContainText("just changed by someone else");
+  await expect(childCard(two, "Kabir")).toContainText("9:50 am");
+  await expectAccessible(two);
+
+  await childCard(two, "Kabir").getByRole("button", { name: "Cancel booking" }).click();
+  await expect(two.getByRole("dialog")).toContainText("to book again you will need to contact the school office");
+  await two.getByRole("button", { name: "Yes, cancel it" }).click();
+  await expect(childCard(two, "Kabir")).toContainText("Your booking is cancelled.");
+  await expect(childCard(two, "Kabir")).toContainText("To book again, please contact the school office.");
+  await expect(childCard(two, "Kabir").getByRole("button", { name: /Choose a time/ })).toHaveCount(0);
+  await a.close();
+  await b.close();
+});
+
+test("after booking closes a parent can still cancel, but not change", async ({ page }) => {
+  const [m] = await runSql("select id, booking_closes_at from meetings where title = 'December PTM'");
+  await runSql("update meetings set booking_closes_at = now() where id = $1", [m.id]);
+  try {
+    await signInParent(page, "9000000003");
+    const card = childCard(page, "Zoya");
+    await expect(card).toContainText("you can still cancel");
+    await expect(card.getByRole("button", { name: "Change time" })).toHaveCount(0);
+    await card.getByRole("button", { name: "Cancel booking" }).click();
+    await expect(page.getByRole("dialog")).toContainText("you can't book again here");
+    await page.getByRole("button", { name: "Yes, cancel it" }).click();
+    await expect(card).toContainText("Your booking is cancelled.");
+    await expect(card).toContainText("Booking has closed. To book a time");
+    await expectAccessible(page);
+  } finally {
+    await runSql("update meetings set booking_closes_at = $2 where id = $1", [m.id, m.booking_closes_at]);
+  }
 });

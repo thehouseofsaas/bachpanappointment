@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { teacherLinkToken } from "../../src/lib/links";
 import { E2E_SECRET } from "../../playwright.config";
-import { alertBox, expectNoSidewaysScroll } from "./helpers";
+import { alertBox, expectAccessible, expectNoSidewaysScroll } from "./helpers";
 
 const ADMIN_PASSWORD = "e2e-password-123";
 
@@ -48,9 +48,40 @@ test("the office creates and publishes a meeting, books for a parent, and prints
   await expect(page.getByRole("link", { name: "Zoya Khan" }).first()).toBeVisible();
   await expectNoSidewaysScroll(page);
 
-  // The office can cancel a booking straight from the list.
-  await page.getByRole("listitem").filter({ hasText: "Zoya Khan" }).getByRole("button", { name: "Cancel" }).click();
+  // Cancelling asks who wanted it, offers a message for the parent, and can be undone.
+  const row = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: "Cancel", exact: true }) });
+  await row.getByRole("link", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Who asked?")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await expectAccessible(page);
+  await page.getByLabel("The parent asked").check();
+  await page.getByRole("button", { name: "Cancel this booking" }).click();
   await expect(page.getByText("Booking cancelled")).toBeVisible();
+  await expect(page.getByText(/as you asked, Zoya's January PTM time/)).toBeVisible();
+  await expect(page.getByText("Needs a new time")).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Undo cancellation" }).click();
+  await expect(page.getByText("Booking put back at the same time.")).toBeVisible();
+
+  // Moving also offers the message, with the new time.
+  await row.getByRole("link", { name: "Move" }).click();
+  await page.getByLabel(/Move Zoya Khan to/).selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Move", exact: true }).click();
+  await expect(page.getByText("Booking moved.")).toBeVisible();
+  await expect(page.getByText(/is now .*9:10 am/)).toBeVisible();
+
+  await row.getByRole("link", { name: "Cancel", exact: true }).click();
+  await page.getByLabel(/The school needs to/).check();
+  await page.getByLabel(/Reason/).fill("Teacher leaves early");
+  await page.getByRole("button", { name: "Cancel this booking" }).click();
+  await expect(page.getByText(/Reason: Teacher leaves early/)).toBeVisible();
+  await expect(page.getByText("Needs a new time")).toBeVisible();
+  const recent = page.locator("details").filter({ hasText: "Recent changes" });
+  await recent.locator("summary").click();
+  await expect(recent).toContainText("moved from 9:00 am to 9:10 am");
+  await expect(recent.getByRole("button", { name: "Put back Zoya Khan's booking" })).toHaveCount(1);
+  await expectNoSidewaysScroll(page);
+  await expectAccessible(page);
 
   await page.getByRole("link", { name: "Print sheets" }).click();
   await expect(page.getByRole("heading", { name: /January PTM/ }).first()).toBeVisible();
@@ -75,6 +106,10 @@ test("a teacher's private link shows only their slots, without phone numbers, an
   await expect(today.getByRole("button", { name: /^Came$/ })).toHaveAttribute("aria-pressed", "true");
   await expect(today.getByText(/1 came/)).toBeVisible();
   await expectNoSidewaysScroll(page);
+
+  // On a small phone the buttons must not squeeze the child's name into "N…".
+  await page.setViewportSize({ width: 360, height: 780 });
+  expect(await today.getByText("Noor Gill").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   // A tampered link, and a link for a later version, do not work.
   await page.goto(link.slice(0, -2) + "zz");

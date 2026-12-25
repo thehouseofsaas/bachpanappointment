@@ -28,9 +28,15 @@ export type ChildCardProps = {
   phaseMessage: string | null;
   booking: {
     id: string;
+    slotId: string;
     time: string;
     refCode: string;
-    locked: boolean;
+    /** What the parent can still do with this booking, in words. */
+    note: string | null;
+    canChange: boolean;
+    canCancel: boolean;
+    /** What cancelling means right now: can they book again or not. */
+    cancelBody: string;
     lastChanged: string | null;
     dateChanged: boolean;
     waUrl: string;
@@ -38,8 +44,9 @@ export type ChildCardProps = {
     icsUrl: string;
   } | null;
   schoolCancelNotice: string | null;
+  /** Cancelled after using every change: only the office can book again. */
+  rebookBlocked: boolean;
   slots: SlotProp[];
-  movesLeft: number;
 };
 
 const PERIODS: Array<{ key: SlotProp["period"]; label: string; icon: string }> = [
@@ -64,13 +71,16 @@ export function ChildCard(p: ChildCardProps) {
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [celebrate, setCelebrate] = useState(0);
+  const [done, setDone] = useState<"booked" | "changed" | "cancelled" | null>(null);
   const [pending, startTransition] = useTransition();
 
   const open = p.phase === "open";
-  const canAct = open && p.movesLeft > 0 && !p.booking?.locked;
+  const canChange = !!p.booking?.canChange;
+  const canCancel = !!p.booking?.canCancel;
 
   function run(action: () => Promise<ActionResult>, onOk?: () => void) {
     setError(null);
+    setDone(null);
     startTransition(async () => {
       let result: ActionResult;
       try {
@@ -92,10 +102,12 @@ export function ChildCard(p: ChildCardProps) {
   const confirmPick = () => {
     if (!selected) return;
     const slotId = selected.id;
+    const current = p.booking;
     run(
-      () => (p.booking ? changeAction(p.booking.id, slotId) : bookAction(slotId, p.child.id)),
+      () => (current ? changeAction(current.id, slotId, current.slotId) : bookAction(slotId, p.child.id)),
       () => {
         setPicking(false);
+        setDone(current ? "changed" : "booked");
         setCelebrate((n) => n + 1);
       },
     );
@@ -121,8 +133,8 @@ export function ChildCard(p: ChildCardProps) {
   const slotList =
     p.slots.length === 0 ? (
       <Notice kind="warn" className="mt-3">
-        <p>{t.my.noSlots}</p>
-        <p className="font-normal">{t.my.noSlotsHelp}</p>
+        <p>{p.booking ? t.my.noOtherSlots : t.my.noSlots}</p>
+        <p className="font-normal">{p.booking ? t.my.noOtherSlotsHelp : t.my.noSlotsHelp}</p>
       </Notice>
     ) : (
       <div className="mt-3 space-y-3">
@@ -182,6 +194,12 @@ export function ChildCard(p: ChildCardProps) {
             {error}
           </Notice>
         ) : null}
+        {done === "cancelled" && !p.booking ? (
+          <Notice kind="good" role="status" className="mt-3">
+            <p>{t.my.cancelled}</p>
+            <p className="font-normal">{t.my.cancelledCalendar}</p>
+          </Notice>
+        ) : null}
         {p.schoolCancelNotice && !p.booking ? (
           <Notice kind="warn" className="mt-3">
             {p.schoolCancelNotice}
@@ -190,10 +208,13 @@ export function ChildCard(p: ChildCardProps) {
 
         {p.booking ? (
           <div className="mt-3">
-            {celebrate > 0 ? (
-              <p className="animate-pop font-display text-xl font-extrabold text-leaf-ink" role="status">
-                {t.my.booked} {t.my.seeYou(p.dayLabel.split(",")[0])}
-              </p>
+            {done === "booked" || done === "changed" ? (
+              <div role="status">
+                <p className="animate-pop font-display text-xl font-extrabold text-leaf-ink">
+                  {t.my.booked} {t.my.seeYou(p.dayLabel.split(",")[0])}
+                </p>
+                {done === "changed" ? <p className="text-sm font-semibold">{t.my.changedCalendar}</p> : null}
+              </div>
             ) : null}
             <div className="mt-1 rounded-2xl bg-tone-soft px-4 py-3">
               <p className="font-display text-4xl leading-none font-extrabold text-tone-ink">{p.booking.time}</p>
@@ -236,26 +257,28 @@ export function ChildCard(p: ChildCardProps) {
               </a>
             </p>
 
-            {p.booking.locked ? <p className="mt-3 text-sm font-semibold text-muted">{t.my.locked}</p> : null}
-            {open && !p.booking.locked && p.movesLeft === 0 ? (
-              <p className="mt-3 text-sm font-semibold text-muted">{t.errors.CHANGE_LIMIT}</p>
-            ) : null}
-            {canAct ? (
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <Button variant="tone" onClick={() => setPicking((v) => !v)} aria-expanded={picking} disabled={pending}>
-                  {picking ? t.my.hide : t.my.change}
-                </Button>
-                <Button variant="danger" onClick={() => setCancelling(true)} disabled={pending}>
-                  {t.my.cancel}
-                </Button>
+            {p.booking.note ? <p className="mt-3 text-sm font-semibold text-muted">{p.booking.note}</p> : null}
+            {canChange || canCancel ? (
+              <div className={`mt-3 grid gap-2 ${canChange && canCancel ? "grid-cols-2" : ""}`}>
+                {canChange ? (
+                  <Button variant="tone" onClick={() => setPicking((v) => !v)} aria-expanded={picking} disabled={pending}>
+                    {picking ? t.my.hide : t.my.change}
+                  </Button>
+                ) : null}
+                {canCancel ? (
+                  <Button variant="danger" onClick={() => setCancelling(true)} disabled={pending}>
+                    {t.my.cancel}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
-            {!open && p.phaseMessage ? <p className="mt-3 text-sm font-semibold text-muted">{p.phaseMessage}</p> : null}
-            {picking && canAct ? slotList : null}
+            {picking && canChange ? slotList : null}
           </div>
         ) : (
           <div className="mt-3">
-            {open ? (
+            {open && p.rebookBlocked ? (
+              <Notice kind="info">{t.errors.REBOOK_LIMIT}</Notice>
+            ) : open ? (
               <>
                 <p className="font-display text-lg font-bold">{t.my.pick(p.child.firstName)}</p>
                 <p className="text-muted">{p.dayLabel}</p>
@@ -290,6 +313,11 @@ export function ChildCard(p: ChildCardProps) {
         {selected ? (
           <div data-tone={p.child.tone}>
             <div className="rounded-2xl bg-tone-soft px-4 py-3">
+              {p.booking ? (
+                <p className="mb-2 font-bold text-muted">
+                  {t.my.from}: {p.booking.time} <span aria-hidden="true">→</span> {t.my.to}:
+                </p>
+              ) : null}
               <p className="font-display text-4xl leading-none font-extrabold text-tone-ink">{selected.time}</p>
               <p className="mt-1 text-lg font-bold">{p.dayLabel}</p>
               <p className="text-muted">
@@ -313,8 +341,15 @@ export function ChildCard(p: ChildCardProps) {
         ) : null}
       </BottomSheet>
 
-      <BottomSheet open={cancelling} onClose={() => setCancelling(false)} title={t.my.cancelTitle}>
-        <p className="text-muted">{t.my.cancelBody}</p>
+      <BottomSheet open={cancelling && canCancel} onClose={() => setCancelling(false)} title={t.my.cancelTitle}>
+        {p.booking ? (
+          <>
+            <p className="text-lg font-bold">
+              {p.child.firstName} · {p.booking.time}, {p.dayLabel}
+            </p>
+            <p className="mt-1 text-muted">{p.booking.cancelBody}</p>
+          </>
+        ) : null}
         <div className="mt-4 grid gap-2">
           <Button
             variant="danger"
@@ -322,7 +357,17 @@ export function ChildCard(p: ChildCardProps) {
             full
             disabled={pending}
             aria-busy={pending}
-            onClick={() => p.booking && run(() => cancelAction(p.booking!.id), () => setPicking(false))}
+            onClick={() => {
+              const current = p.booking;
+              if (!current) return;
+              run(
+                () => cancelAction(current.id, current.slotId),
+                () => {
+                  setPicking(false);
+                  setDone("cancelled");
+                },
+              );
+            }}
           >
             {pending ? <Dots /> : t.my.cancelYes}
           </Button>

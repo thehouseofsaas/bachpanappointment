@@ -42,7 +42,7 @@ export default function Styleguide() {
     phase: "open" as const,
     phaseMessage: null,
     schoolCancelNotice: null,
-    movesLeft: 3,
+    rebookBlocked: false,
   };
   return (
     <div className="bg-cream">
@@ -173,9 +173,13 @@ export default function Styleguide() {
             teacherName="Ms. Harpreet Gill"
             booking={{
               id: "x",
+              slotId: "s",
               time: "9:30 am",
               refCode: "K7M-4QP",
-              locked: false,
+              note: "You can change this time 2 more times.",
+              canChange: true,
+              canCancel: true,
+              cancelBody: "The time will be given to another parent. You can book again while booking is open.",
               lastChanged: "Last changed from number ending 42",
               dateChanged: false,
               waUrl: "#",

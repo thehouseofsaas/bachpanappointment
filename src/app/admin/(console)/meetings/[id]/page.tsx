@@ -10,10 +10,19 @@ import { Notice, Pill } from "@/components/ui/bits";
 import { Button, LinkButton } from "@/components/ui/button";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { getDb } from "@/db/client";
-import { getMeetingDetail, PHASE_LABEL, type MeetingDetail, type SessionDetail } from "@/domain/admin-view";
+import {
+  getBookingNotice,
+  getMeetingDetail,
+  PHASE_LABEL,
+  recentChanges,
+  type BookingNotice,
+  type MeetingDetail,
+  type RecentChange,
+  type SessionDetail,
+} from "@/domain/admin-view";
 import { formatPhone } from "@/domain/phone";
 import { capacityAdvice } from "@/domain/slots";
-import { formatDate, formatDayTime, formatTime, istDate, istParts, minutesToTime, parseTime } from "@/domain/time";
+import { formatDate, formatDay, formatDayTime, formatTime, istDate, istParts, minutesToTime, parseTime } from "@/domain/time";
 import { requireAdmin } from "@/lib/authz";
 import { sessionSecret } from "@/lib/env";
 import { teacherLinkToken } from "@/lib/links";
@@ -24,6 +33,7 @@ import {
   adminBookAction,
   adminCancelBookingAction,
   adminMoveAction,
+  adminRestoreBookingAction,
   blockSlotAction,
   cancelMeetingAction,
   cancelSessionAction,
@@ -57,7 +67,10 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
   const db = getDb();
   const m = await getMeetingDetail(db, id);
   if (!m) notFound();
-  const [settings, origin, teachers] = await Promise.all([
+  const doneId = one(sp.done);
+  const [done, changes, settings, origin, teachers] = await Promise.all([
+    doneId && m.status === "published" ? getBookingNotice(db, m.id, doneId) : null,
+    m.status === "published" ? recentChanges(db, m.id) : [],
     getSettings(db),
     siteOrigin(),
     db.execute<{ id: string; name: string }>(sql`select id, name from teachers where active order by name`),
@@ -72,11 +85,29 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
   const reminder = (child: string) =>
     `Dear parent, a gentle reminder from ${settings.schoolName} to book ${child.split(" ")[0]}'s ${m.title} time (${day}):\n${parentLink}`;
   const rebook = (child: string) =>
-    `Dear parent, ${child.split(" ")[0]}'s earlier ${m.title} time had to be cancelled by ${settings.schoolName}. Please pick a new time (${day}):\n${parentLink}`;
+    `Dear parent, ${child.split(" ")[0]}'s earlier ${m.title} time had to be cancelled by ${settings.schoolName}. ${
+      m.phase === "open" ? `Please pick a new time (${day}):\n${parentLink}` : "Please contact the school office for a new time."
+    }`;
+  /** What to tell the parent after the office moved or cancelled one booking. */
+  const bookingMessage = (b: BookingNotice) => {
+    const child = b.childName.split(" ")[0];
+    const when = `${formatDay(b.startsAt)}, ${formatTime(b.startsAt)}`;
+    if (b.status === "booked") {
+      return `Dear parent, ${child}'s ${m.title} time with ${b.teacherName} at ${settings.schoolName} is now ${when} (India time).\nSee your booking: ${parentLink}`;
+    }
+    if (b.byParent) {
+      return `Dear parent, as you asked, ${child}'s ${m.title} time (${when}) at ${settings.schoolName} is cancelled.${
+        m.phase === "open" ? `\nTo book again: ${parentLink}` : ""
+      }`;
+    }
+    return rebook(b.childName) + (b.reason ? `\nReason: ${b.reason}` : "");
+  };
 
-  // ?slot=<id> opens the book/block panel for a free or blocked time; ?move=<bookingId> the move panel.
+  // ?slot=<id> opens the book/block panel for a free or blocked time; ?move=<bookingId> and
+  // ?cancel=<bookingId> the panels for a booked one; ?done=<bookingId> what to do after either.
   const selectedSlotId = one(sp.slot) ?? one(sp.book) ?? null;
   const moveBookingId = one(sp.move) ?? null;
+  const cancelBookingId = one(sp.cancel) ?? null;
 
   return (
     <AdminFrame
@@ -105,6 +136,7 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
       }
     >
       <Flash ok={sp.ok} error={sp.error} />
+      {done ? <TellParent meetingId={m.id} b={done} message={bookingMessage(done)} /> : null}
 
       <Panel className="mb-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -155,6 +187,8 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
         </Panel>
       ) : null}
 
+      {changes.length > 0 ? <RecentChanges meetingId={m.id} changes={changes} /> : null}
+
       <div className="space-y-4">
         {m.sessions.map((s) => (
           <SessionPanel
@@ -167,6 +201,7 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
             rebook={rebook}
             selectedSlotId={selectedSlotId}
             moveBookingId={moveBookingId}
+            cancelBookingId={cancelBookingId}
           />
         ))}
       </div>
@@ -212,6 +247,93 @@ async function Content({ params, searchParams }: PageProps<"/admin/meetings/[id]
   );
 }
 
+/** After the office moves or cancels one booking: tell the parent, or take it back. */
+function TellParent({ meetingId, b, message }: { meetingId: string; b: BookingNotice; message: string }) {
+  return (
+    <Panel title={`Tell ${b.childName}'s parent`} className="no-print mb-4">
+      <p className="text-muted">
+        {formatDayTime(b.startsAt)} with {b.teacherName} · {b.status === "booked" ? "new time" : "cancelled"}. Nothing is sent
+        until you tap a number and send it in WhatsApp.
+      </p>
+      <p className="mt-2 rounded-xl bg-wash p-3 text-sm whitespace-pre-line break-words">{message}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {b.phones.length === 0 ? <span className="text-sm text-muted">No phone number on record.</span> : null}
+        {b.phones.map((p) => (
+          <a
+            key={p}
+            href={whatsappChatUrl(p, message)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${smallBtn} inline-flex items-center border-leaf! text-leaf-ink no-underline`}
+          >
+            💬 {formatPhone(p)}
+          </a>
+        ))}
+        {b.status === "cancelled" ? (
+          <form action={adminRestoreBookingAction} className="ml-auto">
+            <input type="hidden" name="meetingId" value={meetingId} />
+            <input type="hidden" name="bookingId" value={b.id} />
+            <SubmitButton variant="secondary" size="sm">
+              Undo cancellation
+            </SubmitButton>
+          </form>
+        ) : null}
+      </div>
+    </Panel>
+  );
+}
+
+const CHANGED_BY: Record<RecentChange["by"], string> = {
+  parent: "by the parent",
+  office: "by the office",
+  office_for_parent: "by the office, as the parent asked",
+};
+
+/** So a late cancellation is noticed before the teacher waits for nobody. */
+function RecentChanges({ meetingId, changes }: { meetingId: string; changes: RecentChange[] }) {
+  const late = changes.filter((c) => c.afterClosing).length;
+  const time = (d: Date | null) => (d ? formatTime(d) : "a removed time");
+  return (
+    <details className="no-print mb-4 rounded-2xl border-2 border-line bg-paper p-4" open={late > 0}>
+      <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-2 font-bold">
+        Recent changes{late > 0 ? <Pill tone="tangerine">{late} after booking closed</Pill> : null}
+      </summary>
+      <ul className="mt-2 divide-y divide-line">
+        {changes.map((c) => (
+          <li key={c.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+            <div className="min-w-0 flex-1 basis-60">
+              <p>
+                <Link href={`/admin/roster/${c.studentId}`} className="font-bold break-words">
+                  {c.childName}
+                </Link>{" "}
+                <span className="text-muted">({c.classLabel})</span>{" "}
+                {c.kind === "moved"
+                  ? `moved from ${time(c.from)} to ${time(c.to)}`
+                  : c.kind === "cancelled"
+                    ? `cancelled ${time(c.from)}`
+                    : "booking put back"}
+              </p>
+              <p className="text-sm text-muted">
+                {CHANGED_BY[c.by]} · {formatDayTime(c.at)} · {c.teacherName}
+                {c.afterClosing ? " · after booking closed" : ""}
+              </p>
+            </div>
+            {c.canUndo ? (
+              <form action={adminRestoreBookingAction}>
+                <input type="hidden" name="meetingId" value={meetingId} />
+                <input type="hidden" name="bookingId" value={c.bookingId} />
+                <button type="submit" className={smallBtn} aria-label={`Put back ${c.childName}'s booking`}>
+                  Put back
+                </button>
+              </form>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function DuplicateForm({ meetingId }: { meetingId: string }) {
   return (
     <form action={duplicateAction} className="space-y-2">
@@ -237,6 +359,7 @@ function SessionPanel({
   rebook,
   selectedSlotId,
   moveBookingId,
+  cancelBookingId,
 }: {
   m: MeetingDetail;
   s: SessionDetail;
@@ -246,6 +369,7 @@ function SessionPanel({
   rebook: (child: string) => string;
   selectedSlotId: string | null;
   moveBookingId: string | null;
+  cancelBookingId: string | null;
 }) {
   const start = istParts(s.startsAt);
   const end = istParts(s.endsAt);
@@ -305,6 +429,7 @@ function SessionPanel({
           live={live}
           selectedSlotId={selectedSlotId}
           moveBookingId={moveBookingId}
+          cancelBookingId={cancelBookingId}
         />
       ) : null}
 
@@ -450,6 +575,7 @@ function SlotList({
   live,
   selectedSlotId,
   moveBookingId,
+  cancelBookingId,
 }: {
   m: MeetingDetail;
   s: SessionDetail;
@@ -457,6 +583,7 @@ function SlotList({
   live: boolean;
   selectedSlotId: string | null;
   moveBookingId: string | null;
+  cancelBookingId: string | null;
 }) {
   const booked = s.slots.filter((x) => x.booking);
   const others = s.slots.filter((x) => !x.booking);
@@ -476,6 +603,7 @@ function SlotList({
             {booked.map((slot) => {
               const b = slot.booking!;
               const moving = moveBookingId === b.id;
+              const cancelling = cancelBookingId === b.id && !moving;
               return (
                 <li key={slot.id} id={`slot-${slot.id}`} className="scroll-mt-24 py-2.5">
                   <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
@@ -517,13 +645,14 @@ function SlotList({
                         >
                           {moving ? "Close" : "Move"}
                         </Link>
-                        <form action={adminCancelBookingAction}>
-                          <input type="hidden" name="meetingId" value={m.id} />
-                          <input type="hidden" name="bookingId" value={b.id} />
-                          <button type="submit" className={`${smallBtn} text-coral-ink`}>
-                            Cancel
-                          </button>
-                        </form>
+                        <Link
+                          href={cancelling ? home : `${home}?cancel=${b.id}#slot-${slot.id}`}
+                          scroll={false}
+                          aria-expanded={cancelling}
+                          className={`${smallBtn} inline-flex items-center text-coral-ink no-underline`}
+                        >
+                          {cancelling ? "Close" : "Cancel"}
+                        </Link>
                         <form action={lockBookingAction}>
                           <input type="hidden" name="meetingId" value={m.id} />
                           <input type="hidden" name="bookingId" value={b.id} />
@@ -539,6 +668,7 @@ function SlotList({
                     <form action={adminMoveAction} className="no-print mt-2 rounded-xl border-2 border-sunshine-deep bg-sunshine-soft p-3" data-keep-visible>
                       <input type="hidden" name="meetingId" value={m.id} />
                       <input type="hidden" name="bookingId" value={b.id} />
+                      <input type="hidden" name="seenSlotId" value={slot.id} />
                       <label htmlFor={`move-${b.id}`} className={adminLabel}>
                         Move {b.studentName} to
                       </label>
@@ -559,6 +689,52 @@ function SlotList({
                           <SubmitButton size="sm">Move</SubmitButton>
                         </div>
                       )}
+                    </form>
+                  ) : null}
+                  {cancelling && editable && live ? (
+                    <form
+                      action={adminCancelBookingAction}
+                      className="no-print mt-2 space-y-3 rounded-xl border-2 border-coral bg-coral-soft p-3"
+                      data-keep-visible
+                    >
+                      <input type="hidden" name="meetingId" value={m.id} />
+                      <input type="hidden" name="bookingId" value={b.id} />
+                      <input type="hidden" name="seenSlotId" value={slot.id} />
+                      <p className="font-bold">
+                        Cancel {b.studentName}&apos;s {formatTime(slot.startsAt)}?
+                      </p>
+                      {b.attendance !== "pending" ? (
+                        <p className="font-bold text-coral-ink">
+                          The teacher has already marked this child as {b.attendance === "attended" ? "came" : "did not come"}.
+                        </p>
+                      ) : null}
+                      <fieldset>
+                        <legend className={adminLabel}>Who asked?</legend>
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2">
+                          <input type="radio" name="askedBy" value="parent" required className="size-5" />
+                          The parent asked
+                        </label>
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2">
+                          <input type="radio" name="askedBy" value="school" className="size-5" />
+                          The school needs to. The child is listed as needing a new time.
+                        </label>
+                      </fieldset>
+                      <div>
+                        <label htmlFor={`why-${b.id}`} className={adminLabel}>
+                          Reason (optional). Parents see it if the school cancels.
+                        </label>
+                        <input
+                          id={`why-${b.id}`}
+                          name="reason"
+                          maxLength={200}
+                          autoComplete="off"
+                          placeholder="e.g. Teacher has to leave early"
+                          className={adminInput}
+                        />
+                      </div>
+                      <SubmitButton variant="danger" size="sm">
+                        Cancel this booking
+                      </SubmitButton>
                     </form>
                   ) : null}
                 </li>

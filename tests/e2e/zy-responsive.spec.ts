@@ -18,11 +18,13 @@ async function adminState(browser: Browser) {
   await page.waitForURL("**/admin");
   await page.goto("/admin/meetings");
   const meeting = await page.locator('main a[href^="/admin/meetings/"]').filter({ hasText: "December PTM" }).first().getAttribute("href");
+  await page.goto(meeting!);
+  const cancel = await page.getByRole("link", { name: "Cancel", exact: true }).first().getAttribute("href");
   await page.goto("/admin/roster");
   const student = await page.locator('main a[href^="/admin/roster/"]').filter({ hasText: "Kabir" }).first().getAttribute("href");
   const state = await ctx.storageState();
   await ctx.close();
-  return { state, meeting: meeting!, student: student! };
+  return { state, meeting: meeting!, cancel: cancel!, student: student! };
 }
 
 /** Signs a parent in once; sign-ins per phone number are rate limited, so tests reuse the cookie. */
@@ -40,7 +42,7 @@ async function parentState(browser: Browser) {
 
 test("every page fits every screen", async ({ browser }) => {
   test.setTimeout(240_000);
-  const { state, meeting, student } = await adminState(browser);
+  const { state, meeting, cancel, student } = await adminState(browser);
   const parent = await parentState(browser);
   const pages: Array<[string, string, "parent" | "admin" | "none"]> = [
     ["parent landing", "/", "none"],
@@ -50,6 +52,7 @@ test("every page fits every screen", async ({ browser }) => {
     ["admin dashboard", "/admin", "admin"],
     ["admin meetings", "/admin/meetings", "admin"],
     ["admin meeting", meeting, "admin"],
+    ["admin cancelling a booking", cancel, "admin"],
     ["admin new meeting", "/admin/meetings/new", "admin"],
     ["admin students", "/admin/roster", "admin"],
     ["admin student", student, "admin"],

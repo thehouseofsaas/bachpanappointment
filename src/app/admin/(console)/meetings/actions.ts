@@ -1,7 +1,7 @@
 "use server";
 
 import { getDb } from "@/db/client";
-import { bookSlot, cancelBooking, changeSlot, setBookingLocked } from "@/domain/booking";
+import { bookSlot, cancelBooking, changeSlot, restoreBooking, setBookingLocked, type BookingErrorCode } from "@/domain/booking";
 import {
   cancelMeeting,
   cancelSession,
@@ -226,35 +226,65 @@ export async function substituteAction(form: FormData) {
 
 const adminActor = (a: { adminId: string; ip: string }) => ({ kind: "admin" as const, adminId: a.adminId, ip: a.ip });
 
+/** The parent wording speaks to parents; these are the same refusals said to the office. */
+const OFFICE_ERRORS: Partial<Record<BookingErrorCode, string>> = {
+  SLOT_TAKEN: "That time has been taken by another child. Nothing was changed.",
+  ALREADY_BOOKED: "This child already has another time in this meeting. Nothing was changed.",
+  SLOT_UNAVAILABLE: "That time is blocked or no longer offered. Nothing was changed.",
+  NOT_FOUND: "That booking or time no longer exists. Nothing was changed.",
+  NOT_ALLOWED: "This child is archived or no longer in this teacher's class. Nothing was changed.",
+  STALE: "This booking was changed by someone else since you opened the page. Check it below and try again.",
+};
+const officeError = (code: BookingErrorCode) => OFFICE_ERRORS[code] ?? t.errors[code];
+
 export async function adminBookAction(form: FormData) {
   const actor = await who();
   const id = str(form, "meetingId", 40);
   const studentId = str(form, "studentId", 40);
   if (!studentId) back(page(id), "error", "Choose a child.");
   const res = await bookSlot(getDb(), { slotId: str(form, "slotId", 40), studentId, actor: adminActor(actor) });
-  back(page(id), res.ok ? "ok" : "error", res.ok ? `Booked. Ref ${res.refCode}.` : t.errors[res.code]);
+  back(page(id), res.ok ? "ok" : "error", res.ok ? `Booked. Ref ${res.refCode}.` : officeError(res.code));
 }
 
 export async function adminMoveAction(form: FormData) {
   const actor = await who();
   const id = str(form, "meetingId", 40);
+  const bookingId = str(form, "bookingId", 40);
   const res = await changeSlot(getDb(), {
-    bookingId: str(form, "bookingId", 40),
+    bookingId,
     newSlotId: str(form, "slotId", 40),
+    expectedSlotId: str(form, "seenSlotId", 40) || undefined,
     actor: adminActor(actor),
   });
-  back(page(id), res.ok ? "ok" : "error", res.ok ? "Booking moved." : t.errors[res.code]);
+  if (!res.ok) back(page(id), "error", officeError(res.code));
+  back(`${page(id)}?done=${encodeURIComponent(bookingId)}`, "ok", "Booking moved.");
 }
 
 export async function adminCancelBookingAction(form: FormData) {
   const actor = await who();
   const id = str(form, "meetingId", 40);
+  const bookingId = str(form, "bookingId", 40);
+  const askedBy = str(form, "askedBy", 10);
+  if (askedBy !== "parent" && askedBy !== "school") {
+    back(`${page(id)}?cancel=${encodeURIComponent(bookingId)}`, "error", "Choose who asked to cancel.");
+  }
   const res = await cancelBooking(getDb(), {
-    bookingId: str(form, "bookingId", 40),
+    bookingId,
+    expectedSlotId: str(form, "seenSlotId", 40) || undefined,
     actor: adminActor(actor),
-    reason: str(form, "reason", 200) || "Cancelled by the school office",
+    askedByParent: askedBy === "parent",
+    reason: str(form, "reason", 200) || undefined,
   });
-  back(page(id), res.ok ? "ok" : "error", res.ok ? "Booking cancelled. The slot is free again." : t.errors[res.code]);
+  if (!res.ok) back(page(id), "error", officeError(res.code));
+  back(`${page(id)}?done=${encodeURIComponent(bookingId)}`, "ok", "Booking cancelled. The time is free again.");
+}
+
+/** Undo for a cancelled booking, whoever cancelled it. */
+export async function adminRestoreBookingAction(form: FormData) {
+  const actor = await who();
+  const id = str(form, "meetingId", 40);
+  const res = await restoreBooking(getDb(), { bookingId: str(form, "bookingId", 40), actor: adminActor(actor) });
+  back(page(id), res.ok ? "ok" : "error", res.ok ? "Booking put back at the same time." : officeError(res.code));
 }
 
 export async function lockBookingAction(form: FormData) {

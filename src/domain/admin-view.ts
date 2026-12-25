@@ -351,6 +351,128 @@ export async function getMeetingDetail(db: DbOrTx, meetingId: string): Promise<M
   };
 }
 
+export type BookingNotice = {
+  id: string;
+  status: "booked" | "cancelled";
+  /** Only for a cancelled booking: the parent asked for it, or did it themselves. */
+  byParent: boolean;
+  reason: string | null;
+  childName: string;
+  teacherName: string;
+  startsAt: Date;
+  phones: string[];
+};
+
+/** One booking the office has just moved or cancelled, with whom to tell. */
+export async function getBookingNotice(db: DbOrTx, meetingId: string, bookingId: string): Promise<BookingNotice | null> {
+  const res = await db.execute<{
+    id: string;
+    status: "booked" | "cancelled";
+    cancelled_by: string | null;
+    cancel_reason: string | null;
+    child: string;
+    teacher: string;
+    starts_at: Date;
+    phones: string[] | null;
+  }>(sql`
+    select b.id, b.status, b.cancelled_by, b.cancel_reason, st.name as child, t.name as teacher, s.starts_at,
+           (select array_agg(p.phone order by p.phone) from student_phones p where p.student_id = st.id) as phones
+    from bookings b
+    join slots s on s.id = b.slot_id
+    join students st on st.id = b.student_id
+    join teachers t on t.id = b.teacher_id
+    where b.id = ${bookingId} and b.meeting_id = ${meetingId}`);
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    status: r.status,
+    byParent: r.cancelled_by === "parent",
+    reason: r.cancel_reason,
+    childName: r.child,
+    teacherName: r.teacher,
+    startsAt: new Date(r.starts_at),
+    phones: r.phones ?? [],
+  };
+}
+
+export type RecentChange = {
+  key: string;
+  at: Date;
+  kind: "moved" | "cancelled" | "restored";
+  by: "parent" | "office" | "office_for_parent";
+  bookingId: string;
+  studentId: string;
+  childName: string;
+  classLabel: string;
+  teacherName: string;
+  /** Null if that time has since been removed from the timetable. */
+  from: Date | null;
+  to: Date | null;
+  /** Happened after booking had closed, when printed sheets may already be out. */
+  afterClosing: boolean;
+  /** A cancellation whose time is still free and whose child has not booked again. */
+  canUndo: boolean;
+};
+
+/** Single bookings moved, cancelled or brought back in this meeting, newest first. */
+export async function recentChanges(db: DbOrTx, meetingId: string, limit = 15): Promise<RecentChange[]> {
+  const res = await db.execute<{
+    key: string;
+    at: Date;
+    action: string;
+    actor_type: string;
+    asked: boolean;
+    booking_id: string;
+    student_id: string;
+    child: string;
+    label: string;
+    teacher: string;
+    from_at: Date | null;
+    to_at: Date | null;
+    late: boolean;
+    can_undo: boolean;
+  }>(sql`
+    select a.id::text as key, a.at, a.action, a.actor_type, coalesce(a.detail->>'askedByParent', '') = 'true' as asked,
+           b.id as booking_id, st.id as student_id, st.name as child, b.class_label_snapshot as label, t.name as teacher,
+           sf.starts_at as from_at, sto.starts_at as to_at, a.at >= m.booking_closes_at as late,
+           (a.action = 'booking.cancel' and b.status = 'cancelled' and m.status = 'published'
+             and st.archived_at is null and cur.state = 'open' and ms.status = 'active'
+             and not exists (select 1 from audit_log n where n.entity = 'booking' and n.entity_id = b.id
+                             and n.id > a.id and n.action = 'booking.cancel')
+             and not exists (select 1 from bookings o where o.status = 'booked'
+                             and (o.slot_id = b.slot_id or (o.meeting_id = b.meeting_id and o.student_id = b.student_id)))
+           ) as can_undo
+    from bookings b
+    join audit_log a on a.entity = 'booking' and a.entity_id = b.id
+      and a.action in ('booking.change', 'booking.cancel', 'booking.restore')
+    join meetings m on m.id = b.meeting_id
+    join students st on st.id = b.student_id
+    join teachers t on t.id = b.teacher_id
+    join slots cur on cur.id = b.slot_id
+    join meeting_sessions ms on ms.id = cur.session_id
+    left join slots sf on sf.id = coalesce(a.detail->>'from', a.detail->>'slotId')
+    left join slots sto on sto.id = a.detail->>'to'
+    where b.meeting_id = ${meetingId}
+    order by a.id desc
+    limit ${limit}`);
+  return res.rows.map((r) => ({
+    key: r.key,
+    at: new Date(r.at),
+    kind: r.action === "booking.change" ? "moved" : r.action === "booking.cancel" ? "cancelled" : "restored",
+    by: r.actor_type === "parent" ? "parent" : r.asked ? "office_for_parent" : "office",
+    bookingId: r.booking_id,
+    studentId: r.student_id,
+    childName: r.child,
+    classLabel: r.label,
+    teacherName: r.teacher,
+    from: r.from_at ? new Date(r.from_at) : null,
+    to: r.to_at ? new Date(r.to_at) : null,
+    afterClosing: r.late,
+    canUndo: r.can_undo,
+  }));
+}
+
 /** Things the office should fix, shown on the dashboard. */
 export async function rosterHealth(db: DbOrTx) {
   const res = await db.execute<{

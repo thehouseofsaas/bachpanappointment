@@ -182,7 +182,7 @@ async function Settings({ searchParams }: Pick<PageProps<"/admin/settings">, "se
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="parentChangeLimit" className={adminLabel}>
-                Times a parent may change or cancel
+                Times a parent may change their booking
               </label>
               <input
                 id="parentChangeLimit"
@@ -194,7 +194,7 @@ async function Settings({ searchParams }: Pick<PageProps<"/admin/settings">, "se
                 defaultValue={settings.parentChangeLimit}
                 className={`${adminInput} max-w-28`}
               />
-              <p className={hint}>Per child, per meeting (1 to 10). After that the parent is asked to call the office.</p>
+              <p className={hint}>Per child, per meeting (1 to 10). Cancelling and booking again counts as a change. After that they can still cancel, but the office books any new time.</p>
             </div>
             <div>
               <label htmlFor="defaultSlotMinutes" className={adminLabel}>

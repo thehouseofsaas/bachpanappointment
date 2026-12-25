@@ -129,7 +129,7 @@ function SessionCard({ s, link, teacherName }: { s: TeacherSession; link: string
                       <span className="text-sm text-muted">{x.booking.classLabel}</span>
                     </span>
                     {s.canMark ? (
-                      <form action={markAttendance} className="no-print flex gap-1.5">
+                      <form action={markAttendance} className="no-print flex w-full gap-1.5 sm:w-auto">
                         <input type="hidden" name="link" value={link} />
                         <input type="hidden" name="bookingId" value={x.booking.id} />
                         <AttendanceButton value="attended" current={x.booking.attendance} label="Came" icon="✓" tone="leaf" />
@@ -137,7 +137,7 @@ function SessionCard({ s, link, teacherName }: { s: TeacherSession; link: string
                       </form>
                     ) : null}
                     {x.booking.attendance === "attended" ? (
-                      <Pill tone="leaf" className="print:hidden">
+                      <Pill tone="leaf" className={`print:hidden ${s.canMark ? "max-sm:hidden" : ""}`}>
                         <Tick size={14} /> Came
                       </Pill>
                     ) : null}
@@ -182,7 +182,7 @@ function AttendanceButton({
       value={on ? "pending" : value}
       data-tone={tone}
       aria-pressed={on}
-      className={`min-h-11 cursor-pointer rounded-xl border-2 border-tone px-3 text-sm font-bold ${
+      className={`min-h-11 flex-1 cursor-pointer rounded-xl border-2 border-tone px-3 text-sm font-bold sm:flex-none ${
         on ? "bg-tone-ink text-white" : "bg-tone-soft text-tone-ink"
       }`}
     >

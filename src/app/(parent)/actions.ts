@@ -84,12 +84,19 @@ export async function bookAction(slotId: string, studentId: string): Promise<Act
   if (!actor) return signedOut;
   const db = getDb();
   if (!(await hit(db, `book:${actor.phone}`, 30, 10 * 60))) return fail("BUSY");
-  const res = await bookSlot(db, { slotId: String(slotId), studentId: String(studentId), actor });
+  const { parentChangeLimit } = await getSettings(db);
+  const res = await bookSlot(db, {
+    slotId: String(slotId),
+    studentId: String(studentId),
+    actor,
+    changeLimit: parentChangeLimit,
+  });
   refresh(); // show fresh slots whether it worked or not
   return res.ok ? { ok: true } : fail(res.code);
 }
 
-export async function changeAction(bookingId: string, newSlotId: string): Promise<ActionResult> {
+/** `seenSlotId` is the booked time on the parent's screen, so a tap on an old screen cannot undo a newer change. */
+export async function changeAction(bookingId: string, newSlotId: string, seenSlotId: string): Promise<ActionResult> {
   const actor = await parentActor();
   if (!actor) return signedOut;
   const db = getDb();
@@ -98,6 +105,7 @@ export async function changeAction(bookingId: string, newSlotId: string): Promis
   const res = await changeSlot(db, {
     bookingId: String(bookingId),
     newSlotId: String(newSlotId),
+    expectedSlotId: String(seenSlotId),
     actor,
     changeLimit: parentChangeLimit,
   });
@@ -105,12 +113,12 @@ export async function changeAction(bookingId: string, newSlotId: string): Promis
   return res.ok ? { ok: true } : fail(res.code);
 }
 
-export async function cancelAction(bookingId: string): Promise<ActionResult> {
+export async function cancelAction(bookingId: string, seenSlotId: string): Promise<ActionResult> {
   const actor = await parentActor();
   if (!actor) return signedOut;
   const db = getDb();
-  const { parentChangeLimit } = await getSettings(db);
-  const res = await cancelBooking(db, { bookingId: String(bookingId), actor, changeLimit: parentChangeLimit });
+  if (!(await hit(db, `book:${actor.phone}`, 30, 10 * 60))) return fail("BUSY");
+  const res = await cancelBooking(db, { bookingId: String(bookingId), expectedSlotId: String(seenSlotId), actor });
   refresh();
   return res.ok ? { ok: true } : fail(res.code);
 }
